@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
-
+from output import convert_model
 import tensorflow as tf
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import (
@@ -141,6 +141,7 @@ def main() -> None:
 
     model.save(args.output_dir / 'asl_final_boosted_model.keras')
     print('Training Complete! ✅')
+    convert_model(model, train_generator, test_generator, args.output_dir)
 
 if __name__ == '__main__':
     main()
