@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
-from output import convert_model
+from output import convert_model, export_headers
 import tensorflow as tf
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import (
@@ -141,7 +141,15 @@ def main() -> None:
 
     model.save(args.output_dir / 'asl_final_boosted_model.keras')
     print('Training Complete! ✅')
-    convert_model(model, train_generator, test_generator, args.output_dir)
+    int8_model = convert_model(model, train_generator, test_generator, args.output_dir)
+    labels = [
+        label for label, _ in sorted(
+            train_generator.class_indices.items(), key=lambda item: item[1]
+        )
+    ]
+    digest = export_headers(int8_model, labels, destination=ROOT / 'include')
+    print(f'Firmware model header: {ROOT / "include" / "kws_model_data.h"}')
+    print(f'Firmware model SHA256: {digest}')
 
 if __name__ == '__main__':
     main()

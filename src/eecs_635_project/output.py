@@ -3,6 +3,59 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 from tensorflow.keras.utils import img_to_array, load_img
+def export_headers(model, labels, _fixture_index=None, destination=Path('models')):
+    """Export a TensorFlow Lite model and its labels as a C++ header."""
+    import hashlib
+    import json
+
+    from tensorflow.lite.python import schema_py_generated as schema
+
+    graph = schema.Model.GetRootAsModel(model, 0)
+    allowed = {schema.BuiltinOperator.CONV_2D, schema.BuiltinOperator.MAX_POOL_2D,
+               schema.BuiltinOperator.RESHAPE, schema.BuiltinOperator.FULLY_CONNECTED,
+               schema.BuiltinOperator.SOFTMAX, schema.BuiltinOperator.MEAN}
+    for i in range(graph.OperatorCodesLength()):
+        code = graph.OperatorCodes(i)
+        builtin = max(code.BuiltinCode(), code.DeprecatedBuiltinCode())
+        if builtin not in allowed:
+            raise ValueError(f'Unsupported firmware operator: {builtin}; update resolver before exporting')
+
+    label_values = np.asarray(labels)
+    if label_values.ndim > 1:
+        label_values = np.arange(label_values.shape[-1])
+    elif np.issubdtype(label_values.dtype, np.number):
+        label_values = np.unique(label_values)
+    label_values = list(dict.fromkeys(str(label) for label in label_values))
+    if not label_values:
+        raise ValueError('At least one label is required')
+
+    def array(ctype, name, values, width=16, alignment=''):
+        values = list(values)
+        rows = [', '.join(str(v) for v in values[i:i+width]) for i in range(0, len(values), width)]
+        return f'{alignment}const {ctype} {name}[] = {{\n  ' + ',\n  '.join(rows) + '\n};\n'
+
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(model).hexdigest()
+    text = f'// Generated model. SHA256: {digest}\n#pragma once\n#include <cstdint>\n'
+    text += array('unsigned char', 'kKwsModel', (f'0x{v:02x}' for v in model), alignment='alignas(16) ')
+    text += f'constexpr int kKwsLabelCount = {len(label_values)};\n'
+    text += 'const char* const kKwsLabels[] = {' + ', '.join(
+        json.dumps(label, ensure_ascii=True) for label in label_values
+    ) + '};\n'
+    (destination/'kws_model_data.h').write_text(text)
+    return digest
+
+# exports the model to a .h file to be used in the microcontroller
+def export_model(model: tf.keras.Model, training_images, test_images, output_dir: Path = Path('models')) -> bytes:
+    int8_tflite = convert_model(model, training_images, test_images, output_dir)
+    y_test = getattr(test_images, 'labels', None)
+    # get the labels 
+    labels = getattr(test_images, 'labels', None)
+    if y_test is None:
+        raise ValueError("Test images must have labels")  # noqa: TRY003
+    fixture_index = int(np.flatnonzero(y_test == 0)[0])     # pyright: ignore[reportAny]
+    model_sha = export_headers(int8_tflite, labels, fixture_index)
 
 
 def quantize_input(images, detail):
@@ -38,7 +91,7 @@ def tflite_predict(model_bytes, images):
 
 
 def convert_model(model: tf.keras.Model, training_images,
-                  test_images, output_dir: Path = Path('models')) -> None:
+                  test_images, output_dir: Path = Path('models')) -> bytes:
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -67,3 +120,4 @@ def convert_model(model: tf.keras.Model, training_images,
     print('Input:', input_detail['shape'], input_detail['dtype'], input_detail['quantization'])
     print('Output:', output_detail['shape'], output_detail['dtype'], output_detail['quantization'])
     print('Test predictions:', probabilities.shape)
+    return int8_bytes
