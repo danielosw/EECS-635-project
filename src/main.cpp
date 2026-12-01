@@ -159,90 +159,6 @@ bool InitCamera() {
   return true;
 }
 
-esp_err_t IndexHandler(httpd_req_t* request) {
-  static const char page[] =
-      "<!doctype html><html><head><meta name='viewport' "
-      "content='width=device-width,initial-scale=1'><title>ASL camera</title>"
-      "<style>body{font-family:sans-serif;text-align:center;margin:1rem;background:#111;color:#eee}"
-      "img{width:min(100%,640px);height:auto}</style></head>"
-      "<body><h1>ASL camera</h1><img src='/stream' alt='Live camera stream'></body></html>";
-  httpd_resp_set_type(request, "text/html");
-  return httpd_resp_send(request, page, HTTPD_RESP_USE_STRLEN);
-}
-
-esp_err_t StreamHandler(httpd_req_t* request) {
-  static const char* contentType = "multipart/x-mixed-replace;boundary=frame";
-  static const char* boundary = "\r\n--frame\r\n";
-  static const char* partHeader =
-      "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
-
-  esp_err_t result = httpd_resp_set_type(request, contentType);
-  while (result == ESP_OK) {
-    camera_fb_t* frame = esp_camera_fb_get();
-    if (frame == nullptr) {
-      Log("VIDEO", "Camera capture failed while streaming");
-      return ESP_FAIL;
-    }
-
-    uint8_t* jpeg = nullptr;
-    size_t jpegLength = 0;
-    const bool converted = frame2jpg(frame, 80, &jpeg, &jpegLength);
-    esp_camera_fb_return(frame);
-    if (!converted || jpeg == nullptr) {
-      free(jpeg);
-      Log("VIDEO", "JPEG conversion failed");
-      return ESP_FAIL;
-    }
-
-    char header[64];
-    const int headerLength = snprintf(header, sizeof(header), partHeader,
-                                      static_cast<unsigned>(jpegLength));
-    if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header)) {
-      free(jpeg);
-      return ESP_FAIL;
-    }
-    result = httpd_resp_send_chunk(request, boundary, strlen(boundary));
-    if (result == ESP_OK)
-      result = httpd_resp_send_chunk(request, header, headerLength);
-    if (result == ESP_OK)
-      result = httpd_resp_send_chunk(request, reinterpret_cast<const char*>(jpeg),
-                                     jpegLength);
-    free(jpeg);
-  }
-  return result;
-}
-
-bool StartVideoServer() {
-  stage.store("network: video access point");
-  WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP(ssid, password))
-    return Fail("Could not start camera Wi-Fi access point.");
-
-  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-  config.server_port = 80;
-  config.max_uri_handlers = 2;
-  if (httpd_start(&videoServer, &config) != ESP_OK)
-    return Fail("Could not start camera video server.");
-
-  httpd_uri_t indexUri = {};
-  indexUri.uri = "/";
-  indexUri.method = HTTP_GET;
-  indexUri.handler = IndexHandler;
-  if (httpd_register_uri_handler(videoServer, &indexUri) != ESP_OK)
-    return Fail("Could not register camera page.");
-
-  httpd_uri_t streamUri = {};
-  streamUri.uri = "/stream";
-  streamUri.method = HTTP_GET;
-  streamUri.handler = StreamHandler;
-  if (httpd_register_uri_handler(videoServer, &streamUri) != ESP_OK)
-    return Fail("Could not register video stream.");
-
-  const String ip = WiFi.softAPIP().toString();
-  Log("VIDEO", "Wi-Fi SSID: %s; password: %s", ssid, password);
-  Log("VIDEO", "Open http://%s/ to view the live camera", ip.c_str());
-  return true;
-}
 
 int8_t QuantizePixel(uint8_t pixel) {
   const float normalized = pixel / 255.0f;
@@ -318,7 +234,7 @@ void setup() {
   digitalWrite(kLed, HIGH);
   BeginConsole();
   Log("BOOT", "Starting ASL model and camera initialization");
-  ready = InitModel() && InitCamera() && StartVideoServer();
+  ready = InitModel() && InitCamera() ;
   if (ready) {
     stage.store("ready");
     Log("READY", "Show an ASL gesture to the camera");
