@@ -93,10 +93,17 @@ bool InitModel() {
       heap_caps_aligned_alloc(16, kArenaBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (arena == nullptr) return Fail("Could not allocate tensor arena in PSRAM.");
 
-  static tflite::MicroMutableOpResolver<5> resolver;
-  if (resolver.AddConv2D() != kTfLiteOk || resolver.AddFullyConnected() != kTfLiteOk ||
-      resolver.AddMaxPool2D() != kTfLiteOk || resolver.AddSoftmax() != kTfLiteOk ||
-      resolver.AddMean() != kTfLiteOk)
+  static tflite::MicroMutableOpResolver<10> resolver;
+  if (resolver.AddAdd() != kTfLiteOk ||
+      resolver.AddConv2D() != kTfLiteOk ||
+      resolver.AddDepthwiseConv2D() != kTfLiteOk ||
+      resolver.AddFullyConnected() != kTfLiteOk ||
+      resolver.AddMul() != kTfLiteOk ||
+      resolver.AddPack() != kTfLiteOk ||
+      resolver.AddReshape() != kTfLiteOk ||
+      resolver.AddShape() != kTfLiteOk ||
+      resolver.AddSoftmax() != kTfLiteOk ||
+      resolver.AddStridedSlice() != kTfLiteOk)
     return Fail("Operator registration failed.");
 
   static tflite::MicroInterpreter instance(model, resolver, arena, kArenaBytes);

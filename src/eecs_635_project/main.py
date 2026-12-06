@@ -1,155 +1,101 @@
+IMG_SIZE = 128
+EPOCHS = 20
+BATCH_SIZE = 16
 
-
-import argparse
-import os
+import json
 from pathlib import Path
-
-os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
-from output import convert_model, export_headers
+import numpy as np
 import tensorflow as tf
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import (
-    Input, Conv2D, BatchNormalization, Activation, MaxPooling2D, Dropout,
-    GlobalAveragePooling2D, Dense,
-)
-from tensorflow.keras.preprocessing.image import ImageDataGenerator
-from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
+tf.keras.utils.set_random_seed(42)
 
 ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = ROOT / 'data' / 'ASL_Gestures_36_Classes'
+for split in ('train', 'test'):
+    if not (DATA_DIR / split).is_dir():
+        raise FileNotFoundError(f'Dataset split not found: {DATA_DIR / split}')
 
-# Image parameters
-IMG_HEIGHT, IMG_WIDTH = 128, 128
+def load(split, shuffle):
+    return tf.keras.utils.image_dataset_from_directory(
+        DATA_DIR / split, image_size=(IMG_SIZE, IMG_SIZE), batch_size=BATCH_SIZE,
+        label_mode='categorical', shuffle=shuffle, seed=42,
+        interpolation='nearest')
 
+def aggressive(x):
+    x = augment(x, training=True)
+    blurred = tf.nn.depthwise_conv2d(x, blur_kernel, [1, 1, 1, 1], 'SAME')
+    x = tf.where(tf.random.uniform([tf.shape(x)[0], 1, 1, 1]) < 0.5, blurred, x)
+    return tf.clip_by_value(x, 0, 1)
 
-def parse_args():
-    parser = argparse.ArgumentParser(description='Train the ASL gesture classifier.')
-    parser.add_argument('--data-dir', type=Path,
-                        default=ROOT / 'data' / 'ASL_Gestures_36_Classes',
-                        help='Folder containing train/ and test/ subfolders')
-    parser.add_argument('--output-dir', type=Path, default=ROOT / 'models',
-                        help='Where trained models are saved')
-    parser.add_argument('--epochs', type=int, default=50)
-    parser.add_argument('--batch-size', type=int, default=32)
-    parser.add_argument('--seed', type=int, default=42)
-    return parser.parse_args()
+def originals_plus_augmented(x, y):
+    return tf.concat([x, aggressive(x)], 0), tf.concat([y, y], 0)
+def representative_data():
+    for x, _ in load('train', True).unbatch().take(500):
+      yield [tf.cast(x[None], tf.float32) / 255.0]
 
+train_raw = load('train', shuffle=True)
+test_raw = load('test', shuffle=False)
+CLASS_NAMES = train_raw.class_names
 
-def build_generators(train_dir, test_dir, batch_size):
-    train_datagen = ImageDataGenerator(
-        rescale=1. / 255,
-        rotation_range=20,
-        zoom_range=0.2,
-        width_shift_range=0.1,
-        height_shift_range=0.1,
-        horizontal_flip=False,
-    )
-    test_datagen = ImageDataGenerator(rescale=1. / 255)
+test_ds = test_raw.map(lambda x, y: (tf.cast(x, tf.float32) / 255.0, y)).cache()
 
-    train_gen = train_datagen.flow_from_directory(
-        train_dir,
-        target_size=(IMG_HEIGHT, IMG_WIDTH),
-        batch_size=batch_size,
-        class_mode='categorical',
-    )
-    test_gen = test_datagen.flow_from_directory(
-        test_dir,
-        target_size=(IMG_HEIGHT, IMG_WIDTH),
-        batch_size=batch_size,
-        class_mode='categorical',
-    )
-    return train_gen, test_gen
+augment = tf.keras.Sequential([
+    tf.keras.layers.RandomRotation(7 / 360),
+    tf.keras.layers.RandomZoom(0.25),
+    tf.keras.layers.RandomTranslation(0.15, 0.15),
+    tf.keras.layers.RandomBrightness(0.6, value_range=(0, 1)),
+    tf.keras.layers.RandomContrast(0.4),
+    tf.keras.layers.GaussianNoise(0.15),
+])
+blur_kernel = tf.tile((tf.constant([[1., 2., 1.], [2., 4., 2.], [1., 2., 1.]]) / 16)[:, :, None, None],
+                      [1, 1, 3, 1])
 
+train_ds = (train_raw.map(lambda x, y: (tf.cast(x, tf.float32) / 255.0, y)).map(originals_plus_augmented).prefetch(2))
 
-def build_model(num_classes):
-    model = Sequential([
-        Input(shape=(IMG_HEIGHT, IMG_WIDTH, 3)),
-
-        Conv2D(32, (3, 3), padding='same'),
-        BatchNormalization(),
-        Activation('relu'),
-        Conv2D(32, (3, 3), padding='same'),
-        BatchNormalization(),
-        Activation('relu'),
-        MaxPooling2D(pool_size=(2, 2)),
-        Dropout(0.3),
-
-        Conv2D(64, (3, 3), padding='same'),
-        BatchNormalization(),
-        Activation('relu'),
-        Conv2D(64, (3, 3), padding='same'),
-        BatchNormalization(),
-        Activation('relu'),
-        MaxPooling2D(pool_size=(2, 2)),
-        Dropout(0.4),
-
-        Conv2D(128, (3, 3), padding='same'),
-        BatchNormalization(),
-        Activation('relu'),
-        Conv2D(128, (3, 3), padding='same'),
-        BatchNormalization(),
-        Activation('relu'),
-        MaxPooling2D(pool_size=(2, 2)),
-        Dropout(0.5),
-
-        GlobalAveragePooling2D(),
-
-        Dense(512, activation='relu'),
-        Dropout(0.5),
-        Dense(num_classes, activation='softmax'),
-    ])
-
-    model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3),
-        loss='categorical_crossentropy',
-        metrics=['accuracy'],
-    )
-    return model
+L = tf.keras.layers
+base = tf.keras.applications.MobileNetV2(
+    input_shape=(IMG_SIZE, IMG_SIZE, 3), alpha=.35, include_top=False, weights='imagenet')
+base.trainable = False
+inputs = L.Input((IMG_SIZE, IMG_SIZE, 3))
+x = L.Rescaling(2.0, offset=-1.0)(inputs)
+x = base(x, training=False)
+x = L.Conv2D(64, 1, activation='relu')(x)
+x = L.Flatten()(x)
+x = L.Dropout(0.4)(x)
+model = tf.keras.Model(inputs, L.Dense(len(CLASS_NAMES), activation='softmax')(x))
 
 
-def main() -> None:
-    args = parse_args()
-    tf.keras.utils.set_random_seed(args.seed)
+model.compile(tf.keras.optimizers.Adam(1e-3), 'categorical_crossentropy', metrics=['accuracy'])
+model.fit(train_ds, validation_data=test_ds, epochs=EPOCHS,
+          callbacks=[tf.keras.callbacks.EarlyStopping(patience=15, restore_best_weights=True)])
 
-    train_dir = args.data_dir / 'train'
-    test_dir = args.data_dir / 'test'
-    for d in (train_dir, test_dir):
-        if not d.exists():
-            raise SystemExit(
-                f'Dataset folder not found: {d}\n'
-                'Download the dataset from Kaggle, then either place it at '
-                f'{ROOT / "data" / "ASL_Gestures_36_Classes"} or pass --data-dir.'
-            )
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    train_generator, test_generator = build_generators(train_dir, test_dir, args.batch_size)
-    model = build_model(train_generator.num_classes)
+converter = tf.lite.TFLiteConverter.from_keras_model(model)
+converter.optimizations = [tf.lite.Optimize.DEFAULT]
+converter.representative_dataset = representative_data
+converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+converter.inference_input_type = tf.int8
+converter.inference_output_type = tf.int8
+int8_model = converter.convert()
 
-    callbacks = [
-        EarlyStopping(monitor='val_loss', patience=15, restore_best_weights=True),
-        ModelCheckpoint(str(args.output_dir / 'asl_model_boosted.keras'),
-                        monitor='val_accuracy', save_best_only=True),
-        ReduceLROnPlateau(monitor='val_loss', factor=0.5, patience=3),
-    ]
+interp = tf.lite.Interpreter(model_content=int8_model)
+interp.allocate_tensors()
+inp, out = interp.get_input_details()[0], interp.get_output_details()[0]
+scale, zero = inp['quantization']
+correct = total = 0
+for x, y in test_raw.unbatch():
+    q = np.clip(np.round(x.numpy() / 255.0 / scale + zero), -128, 127).astype(np.int8)
+    interp.set_tensor(inp['index'], q[None])
+    interp.invoke()
+    correct += interp.get_tensor(out['index'])[0].argmax() == np.argmax(y)
+    total += 1
+print(f'int8 test accuracy: {correct / total:.3f}')
 
-    model.fit(
-        train_generator,
-        validation_data=test_generator,
-        epochs=args.epochs,
-        callbacks=callbacks,
-    )
 
-    model.save(args.output_dir / 'asl_final_boosted_model.keras')
-    print('Training Complete! ✅')
-    int8_model = convert_model(model, train_generator, test_generator, args.output_dir)
-    labels = [
-        label for label, _ in sorted(
-            train_generator.class_indices.items(), key=lambda item: item[1]
-        )
-    ]
-    digest = export_headers(int8_model, labels, destination=ROOT / 'include')
-    print(f'Firmware model header: {ROOT / "include" / "kws_model_data.h"}')
-    print(f'Firmware model SHA256: {digest}')
-
-if __name__ == '__main__':
-    main()
+rows = ',\n  '.join(', '.join(f'0x{b:02x}' for b in int8_model[i:i + 16])
+                     for i in range(0, len(int8_model), 16))
+Path('include/kws_model_data.h').write_text(
+    '#pragma once\n#include <cstdint>\n'
+    f'alignas(16) const unsigned char kKwsModel[] = {{\n  {rows}\n}};\n'
+    f'constexpr int kKwsLabelCount = {len(CLASS_NAMES)};\n'
+    'const char* const kKwsLabels[] = {' + ', '.join(json.dumps(c) for c in CLASS_NAMES) + '};\n')
