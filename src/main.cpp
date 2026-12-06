@@ -62,6 +62,13 @@ void BeginConsole() {
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
 
+#if __has_include("kws_test_data.h")
+#include "kws_test_data.h"
+#define KWS_HAS_TEST_SAMPLES 1
+#else
+#define KWS_HAS_TEST_SAMPLES 0
+#endif
+
 namespace {
 constexpr int kImageHeight = 128;
 constexpr int kImageWidth = 128;
@@ -234,6 +241,63 @@ void ClassifyFrame(const camera_fb_t* frame) {
   last_error.store("none");
   stage.store("ready");
 }
+
+void RunHeldOutTests() {
+#if KWS_HAS_TEST_SAMPLES
+  stage.store("test: held-out samples");
+  int passed = 0;
+  int failed = 0;
+  uint8_t* rgb = static_cast<uint8_t*>(
+      malloc(kImageWidth * kImageHeight * kImageChannels));
+  if (rgb == nullptr) {
+    Log("TEST", "Could not allocate image buffer; startup tests skipped");
+    return;
+  }
+
+  for (size_t i = 0; i < kKwsTestSampleCount; ++i) {
+    const KwsTestSample& sample = kKwsTestSamples[i];
+    bool samplePassed = false;
+    if (!jpg2rgb888(sample.jpeg, sample.jpeg_size, rgb, false)) {
+      Log("TEST", "FAIL %s/%s: JPEG decode failed", sample.label, sample.filename);
+    } else {
+      int8_t* tensor = input->data.int8;
+      for (size_t pixel = 0; pixel < kImageHeight * kImageWidth; ++pixel) {
+        const size_t offset = pixel * kImageChannels;
+        tensor[offset] = QuantizePixel(rgb[offset]);
+        tensor[offset + 1] = QuantizePixel(rgb[offset + 1]);
+        tensor[offset + 2] = QuantizePixel(rgb[offset + 2]);
+      }
+
+      if (InvokeModel()) {
+        int best = 0;
+        for (int label = 1; label < kKwsLabelCount; ++label)
+          if (Score(label) > Score(best)) best = label;
+        const char* predicted = kKwsLabels[best];
+        const float confidence = Score(best);
+        samplePassed = strcmp(predicted, sample.label) == 0;
+        Log("TEST", "%s %s/%s: predicted=%s confidence=%.3f",
+            samplePassed ? "PASS" : "FAIL", sample.label, sample.filename,
+            predicted, confidence);
+      } else {
+        Log("TEST", "FAIL %s/%s: model invocation failed",
+            sample.label, sample.filename);
+      }
+    }
+
+    if (samplePassed)
+      ++passed;
+    else
+      ++failed;
+  }
+
+  free(rgb);
+  Log("TEST", "Startup held-out results: %d/%u correct; %d failed",
+      passed, unsigned(kKwsTestSampleCount), failed);
+#else
+  Log("TEST", "No held-out samples embedded; run generate_test_samples.py");
+#endif
+  stage.store("ready");
+}
 }  // namespace
 
 void setup() {
@@ -241,7 +305,10 @@ void setup() {
   digitalWrite(kLed, HIGH);
   BeginConsole();
   Log("BOOT", "Starting ASL model and camera initialization");
-  ready = InitModel() && InitCamera() ;
+  if (InitModel()) {
+    RunHeldOutTests();
+    ready = InitCamera();
+  }
   if (ready) {
     stage.store("ready");
     Log("READY", "Show an ASL gesture to the camera");

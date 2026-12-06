@@ -9,14 +9,17 @@ COUNT = 200
 INTERVAL = 0.3
 
 while True:
+    print("starting")
     label = input('\nRecording label: ').strip().lower()
     if not label:
         continue
     folder = OUT / label
     folder.mkdir(parents=True, exist_ok=True)
+    print("get in postition")
     time.sleep(2)
+    print("now!")
     for i in range(COUNT):
-        data = urllib.request.urlopen(URL, timeout=5).read()
+        data = urllib.request.urlopen(URL, timeout=20).read()
         (folder / f'board_{time.strftime("%Y%m%d_%H%M%S")}_{i:03d}.jpg').write_bytes(data)
         print(f'\rsaved {i + 1}/{COUNT}', end='', flush=True)
         time.sleep(INTERVAL)
