@@ -22,7 +22,7 @@ constexpr int N = kKpInputSize;
 tflite::MicroInterpreter *kp, *letters;
 int8_t to_input[256];       
 SemaphoreHandle_t result_lock;     
-uint8_t *view, *seen;                   
+uint8_t *view, *seen;                 
 float points[42];                     
 int label = -1;
 float confidence = 0;
@@ -159,6 +159,7 @@ void setup() {
   for (int v = 0; v < 256; ++v) to_input[v] = constrain(lroundf(v / 255.0f / in->params.scale) + in->params.zero_point, -128, 127);
   view = (uint8_t*)heap_caps_calloc(N * N * 3, 1, MALLOC_CAP_SPIRAM);
   seen = (uint8_t*)heap_caps_calloc(N * N * 3, 1, MALLOC_CAP_SPIRAM);
+  result_lock = xSemaphoreCreateMutex();  
 
   camera_config_t c = {};
   c.pin_pwdn = -1; c.pin_reset = -1; c.pin_xclk = 10; c.pin_sccb_sda = 40; c.pin_sccb_scl = 39;
