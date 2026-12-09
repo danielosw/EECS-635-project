@@ -26,6 +26,7 @@ def aggressive(x):
     x = tf.where(tf.random.uniform([tf.shape(x)[0], 1, 1, 1]) < 0.5, blurred, x)
     return tf.clip_by_value(x, 0, 1)
 
+
 def originals_plus_augmented(x, y):
     return tf.concat([x, aggressive(x)], 0), tf.concat([y, y], 0)
 def representative_data():

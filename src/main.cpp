@@ -16,7 +16,6 @@
 #define KWS_HAS_TEST_SAMPLES 0
 #endif
 
-namespace {
 constexpr int kImageHeight = 128;
 constexpr int kImageWidth = 128;
 constexpr int kImageChannels = 3;
